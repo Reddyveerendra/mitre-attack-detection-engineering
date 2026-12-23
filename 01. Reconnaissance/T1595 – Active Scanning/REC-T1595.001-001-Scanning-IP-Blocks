@@ -1,1 +1,438 @@
-Scanning IP Blocks
+# MITRE ATT&CK T1595.001 – Scanning IP Blocks
+
+## 1. Overview
+
+| Attribute | Details |
+|---|---|
+| MITRE Technique ID | T1595.001 |
+| Technique Name | Scanning IP Blocks |
+| Tactic | Reconnaissance |
+| Parent Technique | T1595 – Active Scanning |
+| Platform | Microsoft Sentinel |
+| Query Language | KQL |
+| Data Source | CommonSecurityLog |
+| Detection Window | 5 Minutes |
+
+### Description
+
+Scanning IP Blocks is a reconnaissance technique in which an adversary actively scans a range of IP addresses to identify live hosts, exposed network services, and potential targets.
+
+This detection package identifies different IP block scanning patterns using firewall and network traffic logs.
+
+## 2. Detection Use Cases
+
+The following seven detection rules are covered:
+
+1. Horizontal IP Block Scanning
+2. Multi-Port IP Block Scanning
+3. Sequential IP Block Scanning
+4. Randomized IP Block Scanning
+5. Sparse IP Block Scanning
+6. Full IP Block Scanning
+7. Partial IP Block Scanning
+
+---
+
+## 3. Data Sources and Required Fields
+
+**Microsoft Sentinel Table:** `CommonSecurityLog`
+
+| Field | Description |
+|---|---|
+| TimeGenerated | Event timestamp |
+| SourceIP | Source IP address |
+| DestinationIP | Destination IP address |
+| DestinationPort | Destination port |
+| Protocol | Network protocol |
+| DeviceAction | Firewall action |
+
+## 4. Detection Rules
+
+### Rule 1: Horizontal IP Block Scanning
+
+**Description:** Detects one source IP scanning the same destination port across multiple destination IP addresses.
+
+**Detection Conditions:**
+- Same source IP.
+- Same destination port.
+- At least 20 unique destination IPs.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| summarize
+    UniqueDestinationIPs = dcount(DestinationIP),
+    TotalAttempts = count(),
+    TargetIPs = make_set(DestinationIP, 100)
+    by SourceIP, DestinationPort
+| where UniqueDestinationIPs >= 20
+| project
+    SourceIP,
+    DestinationPort,
+    UniqueDestinationIPs,
+    TotalAttempts,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Horizontal IP Block Scanning
+
+**Severity:** High
+
+---
+
+### Rule 2: Multi-Port IP Block Scanning
+
+**Description:** Detects one source IP scanning multiple destination ports across multiple destination IP addresses.
+
+**Detection Conditions:**
+- At least 10 unique destination IPs.
+- At least 5 unique destination ports.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| summarize
+    UniqueDestinationIPs = dcount(DestinationIP),
+    UniqueDestinationPorts = dcount(DestinationPort),
+    TotalAttempts = count(),
+    TargetIPs = make_set(DestinationIP, 100),
+    TargetPorts = make_set(DestinationPort, 100)
+    by SourceIP
+| where UniqueDestinationIPs >= 10
+    and UniqueDestinationPorts >= 5
+| project
+    SourceIP,
+    UniqueDestinationIPs,
+    UniqueDestinationPorts,
+    TotalAttempts,
+    TargetIPs,
+    TargetPorts
+```
+
+**Alert Name:** T1595.001 - Multi-Port IP Block Scanning
+
+**Severity:** High
+
+---
+
+### Rule 3: Sequential IP Block Scanning
+
+**Description:** Detects a source IP scanning consecutive destination IP addresses within a network range.
+
+**Detection Conditions:**
+- At least 10 unique destination IPs.
+- Consecutive IP address sequence.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| extend DestinationIPNumber = parse_ipv4(DestinationIP)
+| where isnotnull(DestinationIPNumber)
+| summarize
+    UniqueIPs = dcount(DestinationIP),
+    MinIP = min(DestinationIPNumber),
+    MaxIP = max(DestinationIPNumber),
+    TargetIPs = make_set(DestinationIP, 100)
+    by SourceIP
+| extend IPRangeSize = MaxIP - MinIP + 1
+| where UniqueIPs >= 10
+    and IPRangeSize == UniqueIPs
+| project
+    SourceIP,
+    UniqueIPs,
+    MinIP,
+    MaxIP,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Sequential IP Block Scanning
+
+**Severity:** High
+
+---
+
+### Rule 4: Randomized IP Block Scanning
+
+**Description:** Detects a source IP targeting scattered, non-sequential destination IP addresses.
+
+**Detection Conditions:**
+- At least 20 unique destination IPs.
+- Non-sequential target addresses.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| extend DestinationIPNumber = parse_ipv4(DestinationIP)
+| where isnotnull(DestinationIPNumber)
+| summarize
+    UniqueIPs = dcount(DestinationIP),
+    MinIP = min(DestinationIPNumber),
+    MaxIP = max(DestinationIPNumber),
+    TargetIPs = make_set(DestinationIP, 100)
+    by SourceIP
+| extend IPRangeSize = MaxIP - MinIP + 1
+| where UniqueIPs >= 20
+    and IPRangeSize > UniqueIPs * 2
+| project
+    SourceIP,
+    UniqueIPs,
+    IPRangeSize,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Randomized IP Block Scanning
+
+**Severity:** Medium
+
+---
+
+### Rule 5: Sparse IP Block Scanning
+
+**Description:** Detects scanning of selected IP addresses within a larger CIDR block, with less than 20% coverage.
+
+**Detection Conditions:**
+- At least 5 unique destination IPs.
+- Less than 20% of the known IP block scanned.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+let BlockInventory = datatable(
+    CIDR:string,
+    TotalIPs:long
+)
+[
+    "192.168.1.0/24", 254,
+    "192.168.2.0/24", 254
+];
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| extend JoinKey = 1
+| join kind=inner (
+    BlockInventory
+    | extend JoinKey = 1
+) on JoinKey
+| where ipv4_is_in_range(DestinationIP, CIDR)
+| summarize
+    UniqueIPs = dcount(DestinationIP),
+    TotalIPs = max(TotalIPs),
+    TargetIPs = make_set(DestinationIP, 100)
+    by SourceIP, CIDR
+| extend CoveragePercent =
+    round(100.0 * UniqueIPs / TotalIPs, 2)
+| where UniqueIPs >= 5
+    and CoveragePercent < 20
+| project
+    SourceIP,
+    CIDR,
+    UniqueIPs,
+    TotalIPs,
+    CoveragePercent,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Sparse IP Block Scanning
+
+**Severity:** Medium
+
+---
+
+### Rule 6: Full IP Block Scanning
+
+**Description:** Detects a source IP scanning at least 80% of the addresses in a known CIDR block.
+
+**Detection Conditions:**
+- At least 80% block coverage.
+- Same source IP.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+let BlockInventory = datatable(
+    CIDR:string,
+    TotalIPs:long
+)
+[
+    "192.168.1.0/24", 254,
+    "192.168.2.0/24", 254
+];
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| extend JoinKey = 1
+| join kind=inner (
+    BlockInventory
+    | extend JoinKey = 1
+) on JoinKey
+| where ipv4_is_in_range(DestinationIP, CIDR)
+| summarize
+    UniqueIPs = dcount(DestinationIP),
+    TotalIPs = max(TotalIPs),
+    TargetIPs = make_set(DestinationIP, 500)
+    by SourceIP, CIDR
+| extend CoveragePercent =
+    round(100.0 * UniqueIPs / TotalIPs, 2)
+| where CoveragePercent >= 80
+| project
+    SourceIP,
+    CIDR,
+    UniqueIPs,
+    TotalIPs,
+    CoveragePercent,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Full IP Block Scanning
+
+**Severity:** High
+
+---
+
+### Rule 7: Partial IP Block Scanning
+
+**Description:** Detects scanning activity covering between 20% and 80% of a known CIDR block.
+
+**Detection Conditions:**
+- Coverage greater than or equal to 20%.
+- Coverage less than 80%.
+- Within 5 minutes.
+
+**KQL Query:**
+
+```kusto
+let BlockInventory = datatable(
+    CIDR:string,
+    TotalIPs:long
+)
+[
+    "192.168.1.0/24", 254,
+    "192.168.2.0/24", 254
+];
+CommonSecurityLog
+| where TimeGenerated >= ago(5m)
+| where isnotempty(SourceIP)
+| where isnotempty(DestinationIP)
+| extend JoinKey = 1
+| join kind=inner (
+    BlockInventory
+    | extend JoinKey = 1
+) on JoinKey
+| where ipv4_is_in_range(DestinationIP, CIDR)
+| summarize
+    UniqueIPs = dcount(DestinationIP),
+    TotalIPs = max(TotalIPs),
+    TargetIPs = make_set(DestinationIP, 500)
+    by SourceIP, CIDR
+| extend CoveragePercent =
+    round(100.0 * UniqueIPs / TotalIPs, 2)
+| where CoveragePercent >= 20
+    and CoveragePercent < 80
+| project
+    SourceIP,
+    CIDR,
+    UniqueIPs,
+    TotalIPs,
+    CoveragePercent,
+    TargetIPs
+```
+
+**Alert Name:** T1595.001 - Partial IP Block Scanning
+
+**Severity:** Medium
+
+---
+
+## 5. Detection Rule Summary
+
+| Rule | Detection Type | Threshold |
+|---|---|---|
+| 1 | Horizontal scanning | 20 unique IPs |
+| 2 | Multi-port scanning | 10 IPs and 5 ports |
+| 3 | Sequential scanning | 10 consecutive IPs |
+| 4 | Randomized scanning | 20 scattered IPs |
+| 5 | Sparse scanning | Less than 20% coverage |
+| 6 | Full block scanning | 80% or more coverage |
+| 7 | Partial block scanning | 20–80% coverage |
+
+## 6. False Positive Considerations
+
+Potential legitimate activities include:
+
+- Authorized vulnerability scanning.
+- Internal network discovery.
+- Penetration testing.
+- External attack surface management.
+- Network monitoring and asset inventory tools.
+
+Recommended exclusions should be based on approved scanner IP addresses, scheduled assessment windows, and documented authorization.
+
+## 7. Deployment Instructions
+
+1. Open Microsoft Sentinel.
+2. Navigate to Analytics.
+3. Select Create and Scheduled query rule.
+4. Enter the detection rule name.
+5. Paste the relevant KQL query.
+6. Configure the query scheduling interval and lookup period.
+7. Configure alert severity.
+8. Map relevant entities, including source IP.
+9. Configure incident creation and automation as required.
+10. Validate the rule using historical firewall events.
+
+## 8. Important Technical Notes
+
+- Confirm that your firewall connector populates the fields used in the queries.
+- Replace sample CIDR entries with actual monitored IP blocks.
+- Validate IPv4 parsing and CIDR coverage calculations.
+- The sequential and randomized rules are candidate detectors and require additional validation.
+- The coverage rules depend on an accurate IP block inventory.
+- Consider overlapping detections when configuring incident grouping.
+- Tune thresholds against normal network activity.
+
+## 9. MITRE ATT&CK Mapping
+
+| Attribute | Value |
+|---|---|
+| Tactic | Reconnaissance |
+| Technique | Active Scanning |
+| Sub-technique | Scanning IP Blocks |
+| Technique ID | T1595.001 |
+| Detection Platform | Microsoft Sentinel |
+| Query Language | KQL |
+
+**Reference:** https://attack.mitre.org/techniques/T1595/001/
+
+---
+
+**Document Purpose:** SOC Detection Engineering
+
+**Platform:** Microsoft Sentinel
+
+**Format:** Kusto Query Language (KQL)
+
+**Version:** 1.0
